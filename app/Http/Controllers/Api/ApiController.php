@@ -1,0 +1,331 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use Exception;
+use App\Captya\Paginate\Paginate;
+use Illuminate\Support\Collection;
+use App\Http\Controllers\Controller;
+use App\Captya\Transformers\Transformer;
+use Illuminate\Support\Facades\Storage;
+use Carbon\Carbon;
+use Intervention\Image\Facades\Image;
+
+class ApiController extends Controller
+{
+    /**
+     * The resource transformer
+     *
+     * @var App\Transformers\Transformer
+     */
+    protected $transformer = null;
+
+    /**
+     * Helper validation function.
+     *
+     * @return exit(json_array) or nothing
+     */
+    public function postValidation($input, array $list)
+    {
+        $missingElements = '';
+        foreach ($list as $element) {
+            if (!isset($input[$element]) || $input[$element] == '') $missingElements .= $element . ' ';
+        }
+        if (!empty($missingElements)) {
+            header('Content-type: application/json');
+            exit(self::respondError('Please check ' . $missingElements, 404));
+            // exit(json_encode(array('status'=> 'failed', 'errorCode' => '428','msg' => 'Please check ' . $missingElements)));
+
+        }
+    }
+    /**
+     * Return generic json response witht the given data
+     *
+     * @param $data
+     * @param int  $statusCode
+     * @param array  $headers
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respond($data, $statusCode = 200, $headers = [])
+    {
+        return response()->json($data, $statusCode, $headers);
+    }
+
+    /**
+     * Respond with data after applying transformer
+     *
+     * @param $data
+     * @param int $statusCode
+     * @param array $headers
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondWithTransformer($data, $statusCode = 200, $headers = [])
+    {
+        // Make sure the transformer is valid
+        $this->checkTransformer();
+
+        // If a collection is passed, pass it through the collection transformer.
+        // Otherwise, pass it through the transformer.
+        if ($data instanceof Collection) {
+            $data = $this->transformer->collection($data);
+        } else {
+            $data = $this->transformer->item($data);
+        }
+
+        return $this->respond($data, $statusCode, $headers);
+    }
+
+    /**
+     * Respond with pagination.
+     *
+     * @param $paginated
+     * @param int  $statusCode
+     * @param array  $headers
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondWithPagination($paginated, $statusCode = 200, $headers = [])
+    {
+
+
+        // Make sure the Paginated data is valid
+        $this->checkPaginated($paginated);
+
+        // Make sure the transformer is valid
+        $this->checkTransformer();
+
+        // Transform the paginated data and add the embeds
+        $data = $this->transformer->paginate($paginated);
+
+        return $this->respond($data, $statusCode, $headers);
+    }
+
+    /**
+     * Respond with success
+     *
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondSuccess()
+    {
+        return $this->respond(null);
+    }
+
+    /**
+     * Respond with created.
+     *
+     * @param $data
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondCreated($data)
+    {
+        return $this->respond($data, 201);
+    }
+
+    /**
+     * Respond with no content.
+     *
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondNoContent()
+    {
+        return $this->respond(null, 204);
+    }
+
+    /**
+     * Respond with error
+     *
+     * @param $message
+     * @param $statusCode
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondError($message, $statusCode)
+    {
+        return $this->respond([
+            'errors' => [
+                'message' => $message,
+                'status_code' => $statusCode
+            ]
+        ], $statusCode);
+    }
+
+    /**
+     * Respond with unauthorised
+     *
+     * @param string  $message
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondUnauthorised($message = 'Unauthorised')
+    {
+        return $this->respondError($message, 401);
+    }
+
+    /**
+     * Respond with forbidden
+     *
+     * @param string  $message
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondForbidden($message = 'Forbidden')
+    {
+        return $this->respondError($message, 403);
+    }
+
+    /**
+     * Respond with not found
+     *
+     * @param string  $message
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondNotFound($message = 'Not Found')
+    {
+        return $this->respondError($message, 404);
+    }
+
+    /**
+     * Respond with failed login
+     *
+     * @param  \Illuminate\Http\JsonResponse
+     */
+    protected function respondFailedLogin()
+    {
+        return $this->respond([
+            'errors' => [
+                'email or password' => 'is invalid',
+            ]
+        ], 422);
+    }
+
+    /**
+     * Respond with internal error
+     *
+     * @param string  $message
+     * @return \Illuminate\Http\JsonResponse
+     */
+    protected function respondInternalError($message = 'Internal Error')
+    {
+        return $this->respondError($message, 500);
+    }
+
+    /**
+     * Check if valid transformer is set
+     *
+     * @throws Exceptions
+     */
+    private function checkTransformer()
+    {
+        if ($this->transformer === null || !$this->transformer instanceof Transformer) {
+            throw new Exception('Invalid data transformer.');
+        }
+    }
+
+    /**
+     * Check if valid paginate instance
+     *
+     * @param $paginated
+     * @throws Exception
+     */
+    private function checkPaginated($paginated)
+    {
+        if (!$paginated instanceof Paginate) {
+            throw new Exception('Expected instance of Paginate.');
+        }
+    }
+
+    /**
+     * Helper function to upload images.
+     *
+     * @return true
+     */
+    public function uploadImgs($request, $entity, $entityType)
+    {
+        //\Log::debug('Inside uploadImage function');
+       // //\Log::debug(print_r($request->all(), true));
+        //\Log::debug('Before if condition');
+        $files = $request->file('img_urls');
+        //\Log::debug(print_r($files, true));
+        if ($request->hasFile('img_urls')) {
+            $files = $request->file('img_urls');
+            $imgArray = array();
+            $gpsCoordinates = $request->get('gps_coordinates', []);
+            //\Log::debug('Before forEach');
+            foreach ($files as $index => $file) {
+                // store photo into photo upload collection
+
+                // there is DateTimeOriginal and FileDateTime
+                // use DateTimeOriginal --> returns date time string
+                // UndefinedTag:0x9011 --> string of timezone offset
+                $exif = Image::make($file)->exif();
+
+            
+
+                $fileName = 'public/' . $entityType . '/' . $entity->id . '/img_' . $index . '_' . Carbon::now()->toIso8601String() . '.jpg';
+                $img = Image::make($file)
+                    ->orientate()
+                    ->encode('jpg', 80)
+                    ->resize(600, null, function ($constraint) {
+                        $constraint->aspectRatio();
+                    })->stream();
+                
+               
+
+                $path = Storage::put($fileName, $img->__toString(), 'public');
+              
+                $url = Storage::url($fileName);
+              
+
+                // process gps coordinates
+                if (!empty($gpsCoordinates) && isset($gpsCoordinates[$index])) {
+                    if (gettype($gpsCoordinates[$index]) === 'string')
+                        $gpsCoordinates[$index] = json_decode($gpsCoordinates[$index], true);
+                }
+
+                $entity->photos()->create([
+                    'url' => $url,
+                    'key' => $fileName,
+                    'taken_at_ts' => isset($exif['DateTimeOriginal']) ? Carbon::parse("{$exif['DateTimeOriginal']}")->timestamp : $exif['FileDateTime'], // include the timezone offset
+                    'taken_at' => isset($exif['DateTimeOriginal']) ?  $exif['DateTimeOriginal'] : Carbon::createFromTimestamp($exif['FileDateTime'])->toDateTimeString(),
+                    'exif' => json_encode($exif),
+                    'version' => isset($exif['DateTimeOriginal']) ? 2 : null,
+
+                    // new gps data
+                    'gps_coordinates' => isset($gpsCoordinates[$index]) ? json_encode($gpsCoordinates[$index]) : null,
+                    'latitude' => isset($gpsCoordinates[$index]) ? $gpsCoordinates[$index]['latitude'] : null,
+                    'longitude' => isset($gpsCoordinates[$index]) ? $gpsCoordinates[$index]['longitude'] : null,
+                ]);
+                array_push($imgArray, $url);
+            }
+            $entity->img_urls = serialize($imgArray);
+            $entity->save();
+            return true;
+        }
+        //\Log::debug('After if  over');
+        return false;
+    }
+    /**
+     * Helper function to upload images.
+     *
+     * @return true
+     */
+    public function uploadSignature($request, $entity, $entityType)
+    {
+        if ($request->hasFile('signature_url')) {
+            $fileName = 'public/' . $entityType . '/' . $entity->id . '/img_sign' . '_' . Carbon::now()->toIso8601String() . '.jpg';
+
+            $img = Image::make($request->file('signature_url'))
+                ->orientate() // to orient the image
+                ->encode('jpg', 80)
+                ->resize(600, null, function ($constraint) {
+                    $constraint->aspectRatio();
+                })
+                ->stream();
+
+            $path = Storage::put($fileName, $img->__toString(), 'public');
+
+            $entity->signature_url = Storage::url($fileName);
+            $entity->signature_reoriented = true;
+            $entity->save();
+
+            return true;
+        }
+        return false;
+    }
+}
